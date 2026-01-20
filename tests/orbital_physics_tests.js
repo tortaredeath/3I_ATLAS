@@ -93,18 +93,39 @@ function calculateAtlasPosition(day) {
     const daysFromPerihelion = day - perihelionDay;
     const meanAnomaly = meanMotion * daysFromPerihelion;
 
-    // 求解雙曲線異常
+    // 求解雙曲線異常 - 改進的算法
     let H = meanAnomaly;
-    if (Math.abs(meanAnomaly) < 10) {
-        for (let i = 0; i < 5; i++) {
-            const sinhH = Math.sinh(H);
-            const coshH = Math.cosh(H);
-            const f = eccentricity * sinhH - H - meanAnomaly;
-            const df = eccentricity * coshH - 1;
-            H = H - f / df;
-        }
+    // 更好的初始猜測
+    if (Math.abs(meanAnomaly) < 1) {
+        H = meanAnomaly / (eccentricity - 1);
     } else {
-        H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity);
+        H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity + 1.8);
+    }
+    
+    // 增加迭代次數以提高穩定性
+    const maxIterations = 30;
+    const tolerance = 1e-10;
+    
+    for(let i = 0; i < maxIterations; i++) {
+        const sinhH = Math.sinh(H);
+        const coshH = Math.cosh(H);
+        const f = eccentricity * sinhH - H - meanAnomaly;
+        
+        if (Math.abs(f) < tolerance) break;
+        
+        const df = eccentricity * coshH - 1;
+        const H_new = H - f / df;
+        
+        // 檢查收斂
+        if (Math.abs(H_new - H) < tolerance) break;
+        
+        H = H_new;
+        
+        // 防止發散
+        if (Math.abs(H) > 200) {
+            console.warn(`H diverging at day ${day}, M=${meanAnomaly.toFixed(2)}`);
+            break;
+        }
     }
 
     const sinhH = Math.sinh(H);
@@ -121,10 +142,31 @@ function calculateAtlasPosition(day) {
     const cosNu = (eccentricity - coshH) / (eccentricity * coshH - 1);
     const nu = Math.atan2(sinNu, cosNu);
 
-    // 計算速度（vis-viva 方程式）
-    const v_squared = 2 / r - 1 / a; // a 是負值
-    const v_r = v_squared > 0 ? Math.sqrt(v_squared) * 30 : v_infinity;
-    const velocity = Math.max(v_r, v_infinity);
+    // 計算速度（使用 vis-viva 方程式）正確實現
+    // v² = GM☉(2/r - 1/a) 其中 a < 0 對於雙曲線軌道
+    const GM_sun = 1.327e20; // m³/s² (太陽引力常數)
+    const AU_to_m = 1.496e11; // m (1 AU 換算為米)
+    const AU_unit = 11; // 場景中 1 AU = 11 單位
+    
+    // 轉換到真實物理單位
+    const r_AU = r / AU_unit;
+    const a_AU = a / AU_unit;
+    const r_m = r_AU * AU_to_m;
+    const a_m = a_AU * AU_to_m;
+    
+    // vis-viva 方程式
+    const v_squared = GM_sun * (2 / r_m - 1 / a_m);
+    
+    let velocity;
+    if (v_squared > 0) {
+        const v_ms = Math.sqrt(v_squared);
+        velocity = v_ms / 1000; // 轉換為 km/s
+    } else {
+        velocity = 60; // 保底值為 v_infinity
+    }
+    
+    // 確保不低於 v_infinity
+    velocity = Math.max(velocity, 60);
 
     return {
         day,
@@ -275,18 +317,28 @@ runner.test('速度應該滿足 vis-viva 方程式 v² = μ(2/r - 1/a)', () => {
         const result = calculateAtlasPosition(day);
         const { r, a, velocity } = result;
 
-        // vis-viva: v² = 2/r - 1/a (歸一化單位)
-        const expected_v_squared = 2 / r - 1 / a;
-        const expected_v = Math.sqrt(expected_v_squared) * 30;
+        // 使用真實物理常數計算理論速度
+        const GM_sun = 1.327e20; // m³/s²
+        const AU_to_m = 1.496e11; // m
+        const AU_unit = 11; // 場景單位
+        
+        const r_AU = r / AU_unit;
+        const a_AU = a / AU_unit;
+        const r_m = r_AU * AU_to_m;
+        const a_m = a_AU * AU_to_m;
+        
+        // vis-viva: v² = GM(2/r - 1/a)
+        const expected_v_squared = GM_sun * (2 / r_m - 1 / a_m);
+        const expected_v = Math.sqrt(Math.max(0, expected_v_squared)) / 1000; // km/s
 
-        // 檢查計算的速度是否接近理論值（或等於 v_infinity）
-        const isCloseToTheory = Math.abs(velocity - expected_v) < 1;
-        const isAtVInfinity = Math.abs(velocity - ORBITAL_PARAMS.v_infinity) < 1;
+        // 檢查計算的速度是否接近理論值
+        const diff = Math.abs(velocity - expected_v);
+        const isCloseToTheory = diff < 1; // 允許 1 km/s 誤差
 
         runner.assertTrue(
-            isCloseToTheory || isAtVInfinity,
+            isCloseToTheory,
             `Day ${day}: 速度不符合 vis-viva 方程式。` +
-            `實際: ${velocity.toFixed(2)}, 理論: ${expected_v.toFixed(2)}, v∞: ${ORBITAL_PARAMS.v_infinity}`
+            `實際: ${velocity.toFixed(2)}, 理論: ${expected_v.toFixed(2)}, 差異: ${diff.toFixed(2)} km/s`
         );
     });
 });
