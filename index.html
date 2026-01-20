@@ -1129,20 +1129,39 @@
             const meanMotion = 0.05; // 調整後的平均運動速率
             const meanAnomaly = meanMotion * daysFromPerihelion;
             
-            // 求解雙曲線異常
+            // 求解雙曲線異常 - 改進的算法
             let H = meanAnomaly;
-            if (Math.abs(meanAnomaly) < 10) {
-                // 牛頓迭代法求解 M = e*sinh(H) - H
-                for(let i = 0; i < 5; i++) {
-                    const sinhH = Math.sinh(H);
-                    const coshH = Math.cosh(H);
-                    const f = eccentricity * sinhH - H - meanAnomaly;
-                    const df = eccentricity * coshH - 1;
-                    H = H - f / df;
-                }
+            // 更好的初始猜測
+            if (Math.abs(meanAnomaly) < 1) {
+                H = meanAnomaly / (eccentricity - 1);
             } else {
-                // 遠離時使用近似
-                H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity);
+                H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity + 1.8);
+            }
+            
+            // 增加迭代次數以提高穩定性
+            const maxIterations = 30;
+            const tolerance = 1e-10;
+            
+            for(let i = 0; i < maxIterations; i++) {
+                const sinhH = Math.sinh(H);
+                const coshH = Math.cosh(H);
+                const f = eccentricity * sinhH - H - meanAnomaly;
+                
+                if (Math.abs(f) < tolerance) break;
+                
+                const df = eccentricity * coshH - 1;
+                const H_new = H - f / df;
+                
+                // 檢查收斂
+                if (Math.abs(H_new - H) < tolerance) break;
+                
+                H = H_new;
+                
+                // 防止發散
+                if (Math.abs(H) > 200) {
+                    console.warn(`H diverging at day ${day}, M=${meanAnomaly.toFixed(2)}`);
+                    break;
+                }
             }
             
             // 計算真近點角
@@ -1177,14 +1196,31 @@
             const z = x_orbital * Math.sin(ascendingNode) + y_orbital * Math.cos(inclination) * Math.cos(ascendingNode);
             const y = y_orbital * Math.sin(inclination) * 0.3; // 垂直分量
             
-            // 計算速度（使用 vis-viva 方程式）
-            // v² = GM(2/r - 1/a)，其中 a < 0 對於雙曲線軌道
-            // 因此實際上是 v² = 2GM/r + GM/|a| = 2GM/r + v_infinity²
-            // 在近日點速度最大，遠離時趨近於 v_infinity = 60 km/s
-            const v_infinity = 60; // km/s
-            const v_squared = 2 / r - 1 / a; // a 是負值，所以 -1/a = 1/|a|
-            const v_r = v_squared > 0 ? Math.sqrt(v_squared) * 30 : v_infinity;
-            const velocity = Math.max(v_r, v_infinity); // 最小值為雙曲線超額速度
+            // 計算速度（使用 vis-viva 方程式）正確實現
+            // v² = GM☉(2/r - 1/a) 其中 a < 0 對於雙曲線軌道
+            const GM_sun = 1.327e20; // m³/s² (太陽引力常數)
+            const AU_to_m = 1.496e11; // m (1 AU 換算為米)
+            const AU_unit = 11; // 場景中 1 AU = 11 單位
+            
+            // 轉換到真實物理單位
+            const r_AU = r / AU_unit;
+            const a_AU = a / AU_unit;
+            const r_m = r_AU * AU_to_m;
+            const a_m = a_AU * AU_to_m;
+            
+            // vis-viva 方程式
+            const v_squared = GM_sun * (2 / r_m - 1 / a_m);
+            
+            let velocity;
+            if (v_squared > 0) {
+                const v_ms = Math.sqrt(v_squared);
+                velocity = v_ms / 1000; // 轉換為 km/s
+            } else {
+                velocity = 60; // 保底值為 v_infinity
+            }
+            
+            // 確保不低於 v_infinity
+            velocity = Math.max(velocity, 60);
             
             return { 
                 x: x, 
