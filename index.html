@@ -1130,19 +1130,33 @@
             const meanAnomaly = meanMotion * daysFromPerihelion;
             
             // 求解雙曲線異常
-            let H = meanAnomaly;
-            if (Math.abs(meanAnomaly) < 10) {
-                // 牛頓迭代法求解 M = e*sinh(H) - H
-                for(let i = 0; i < 5; i++) {
-                    const sinhH = Math.sinh(H);
-                    const coshH = Math.cosh(H);
-                    const f = eccentricity * sinhH - H - meanAnomaly;
-                    const df = eccentricity * coshH - 1;
-                    H = H - f / df;
-                }
+            // 改進的初始猜測
+            let H;
+            if (Math.abs(meanAnomaly) < 1) {
+                H = meanAnomaly / (eccentricity - 1);
             } else {
-                // 遠離時使用近似
-                H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity);
+                H = Math.sign(meanAnomaly) * Math.log(2 * Math.abs(meanAnomaly) / eccentricity + 1.8);
+            }
+            
+            // 牛頓迭代法求解 M = e*sinh(H) - H (增加迭代次數以提高精度)
+            const maxIterations = 20;
+            const tolerance = 1e-8;
+            for(let i = 0; i < maxIterations; i++) {
+                const sinhH = Math.sinh(H);
+                const coshH = Math.cosh(H);
+                const f = eccentricity * sinhH - H - meanAnomaly;
+                
+                // 檢查收斂
+                if (Math.abs(f) < tolerance) break;
+                
+                const df = eccentricity * coshH - 1;
+                H = H - f / df;
+                
+                // 防止發散
+                if (Math.abs(H) > 100) {
+                    console.warn(`H diverging for M=${meanAnomaly}, iteration ${i}`);
+                    break;
+                }
             }
             
             // 計算真近點角
@@ -1179,12 +1193,22 @@
             
             // 計算速度（使用 vis-viva 方程式）
             // v² = GM(2/r - 1/a)，其中 a < 0 對於雙曲線軌道
-            // 因此實際上是 v² = 2GM/r + GM/|a| = 2GM/r + v_infinity²
-            // 在近日點速度最大，遠離時趨近於 v_infinity = 60 km/s
             const v_infinity = 60; // km/s
-            const v_squared = 2 / r - 1 / a; // a 是負值，所以 -1/a = 1/|a|
-            const v_r = v_squared > 0 ? Math.sqrt(v_squared) * 30 : v_infinity;
-            const velocity = Math.max(v_r, v_infinity); // 最小值為雙曲線超額速度
+            
+            // 使用真實物理常數
+            const GM_sun = 1.327e20; // m³/s²
+            const AU_to_m = 1.496e11; // m
+            const AU = 11; // 場景單位中的 1 AU
+            
+            const r_AU = r / AU;
+            const a_AU = a / AU;
+            const r_m = r_AU * AU_to_m;
+            const a_m = a_AU * AU_to_m;
+            
+            // vis-viva 方程式: v² = GM☉(2/r - 1/a)
+            const v_squared_si = GM_sun * (2/r_m - 1/a_m);
+            const v_ms = Math.sqrt(Math.max(0, v_squared_si));
+            const velocity = v_ms / 1000; // 轉換為 km/s
             
             return { 
                 x: x, 
